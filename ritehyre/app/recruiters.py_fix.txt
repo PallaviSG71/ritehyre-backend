@@ -1,0 +1,79 @@
+        job_records = list(jobs_db.find(query))
+
+        job_list = []
+        for job in job_records:
+            jd_found = False
+            
+            # Check for legacy nested job fields (ending in _jd or _jb)
+            for field, value in job.items():
+                if (field.endswith('_jd') or field.endswith('_jb')) and isinstance(value, dict):
+                    # Determine Job ID for this nested entry
+                    nested_job_id = value.get('job_id')
+                    if not nested_job_id:
+                        parts = field.split('_')
+                        if len(parts) > 0:
+                            nested_job_id = parts[0]
+                            value['job_id'] = nested_job_id
+                    
+                    # --- APPLICANT COUNT FOR NESTED JOB ---
+                    # In aggregated docs, applies are in '{job_id}_applies' in the same document
+                    nested_applies = job.get(f"{nested_job_id}_applies", [])
+                    nested_count = len(nested_applies) if isinstance(nested_applies, list) else 0
+
+                    # Normalize common field name differences
+                    if 'job_title' in value and 'jobdesignation' not in value:
+                        value['jobdesignation'] = value['job_title']
+                    if 'jobtitle' in value and 'jobdesignation' not in value:
+                        value['jobdesignation'] = value['jobtitle']
+                    
+                    # Inject applicant count
+                    value['applicants_count'] = nested_count
+                    job_list.append(value)
+                    jd_found = True
+
+            # If no legacy _jd field, use the top-level document
+            if not jd_found:
+                # Convert ObjectId to string
+                job['_id'] = str(job['_id'])
+                
+                # --- APPLICANT COUNT FOR TOP-LEVEL JOB ---
+                current_job_id = job.get('job_id')
+                applies = job.get('applies', [])
+                if current_job_id:
+                    applies_field = f'{current_job_id}_applies'
+                    if applies_field in job:
+                        applies = job[applies_field]
+                
+                calc_count = len(applies) if isinstance(applies, list) else 0
+
+                # Normalize common field name differences
+                if 'job_title' in job and 'jobdesignation' not in job:
+                    job['jobdesignation'] = job['job_title']
+                if 'jobtitle' in job and 'jobdesignation' not in job:
+                    job['jobdesignation'] = job['jobtitle']
+                    
+                # Inject applicant count
+                job['applicants_count'] = calc_count
+                job_list.append(job)
+
+        if not job_list:
+            return JsonResponse(
+                {"errmsg": "You have not uploaded any jobs yet."},
+                status=200
+            )
+
+        # Prepare user info
+        user_info = {
+            'poster_id': user_oid,
+            'poster_name': user_details.get('name', ''),
+            'email': user_details.get('email', ''),
+            'user_type': user_type
+        }
+
+        return Response({
+            'user_details': user_info,
+            'jobs': job_list
+        }, status=200)
+
+    except Exception as e:
+        return JsonResponse({"errmsg": str(e)}, status=500)
